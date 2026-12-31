@@ -15,6 +15,17 @@ workflows:
           python3 --version
           df -h
 
+      - name: Install Metal Toolchain
+        script: |
+          set -euo pipefail
+          if xcrun metal --version >/dev/null 2>&1; then
+            echo "Metal toolchain already available"
+          else
+            echo "Downloading MetalToolchain..."
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun metal --version
+
       - name: Initialize Git submodules
         script: |
           set -euo pipefail
@@ -102,6 +113,7 @@ workflows:
       - name: Build Swiftgram IPA
         script: |
           set -euo pipefail
+          echo "build --jobs=4" >> .bazelrc
           python3 -u build-system/Make/Make.py \
             --overrideXcodeVersion \
             build \
