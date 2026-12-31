@@ -113,7 +113,10 @@ workflows:
       - name: Build Swiftgram IPA
         script: |
           set -euo pipefail
+          brew uninstall --ignore-dependencies ccache 2>/dev/null || true
+          sudo rm -f /opt/homebrew/bin/ccache /usr/local/bin/ccache || true
           echo "build --jobs=4" >> .bazelrc
+          echo "build --action_env=PATH=/bin:/usr/bin:/usr/sbin:/sbin:/usr/local/bin" >> .bazelrc
           python3 -u build-system/Make/Make.py \
             --overrideXcodeVersion \
             build \
