@@ -7,8 +7,6 @@ workflows:
       xcode: latest
       vars:
         BUILD_NUMBER: "100001"
-        TG_API_ID: ""
-        TG_API_HASH: ""
     scripts:
       - name: Check environment and disk space
         script: |
