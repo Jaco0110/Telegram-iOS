@@ -88,11 +88,66 @@ jobs:
           APP_VERSION=$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
 
+      - name: Refresh expired fake-codesigning profiles
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import datetime, glob, os, plistlib, subprocess, tempfile
+
+          keychain = "refresh-profiles.keychain"
+          kc_pass = "temp123"
+          identity = "Apple Distribution: Telegram FZ-LLC (C67CF9S4VU)"
+          p12_path = "build-system/fake-codesigning/certs/SelfSigned.p12"
+
+          subprocess.run(["security", "delete-keychain", keychain], check=False)
+          subprocess.check_call(["security", "create-keychain", "-p", kc_pass, keychain])
+          existing = subprocess.check_output(["security", "list-keychains", "-d", "user"], text=True)
+          existing_list = [x.strip().strip('"') for x in existing.splitlines() if x.strip()]
+          subprocess.check_call(["security", "list-keychains", "-d", "user", "-s", keychain, *existing_list])
+          subprocess.check_call(["security", "set-keychain-settings", keychain])
+          subprocess.check_call(["security", "unlock-keychain", "-p", kc_pass, keychain])
+          subprocess.check_call([
+              "security", "import", p12_path, "-k", keychain, "-P", "",
+              "-T", "/usr/bin/codesign", "-T", "/usr/bin/security"
+          ])
+          subprocess.check_call([
+              "security", "set-key-partition-list", "-S", "apple-tool:,apple:", "-k", kc_pass, keychain
+          ])
+
+          try:
+              profiles = sorted(glob.glob("build-system/fake-codesigning/profiles/*.mobileprovision"))
+              assert profiles, "No .mobileprovision files found"
+              for path in profiles:
+                  raw = subprocess.check_output(["security", "cms", "-D", "-i", path])
+                  pl = plistlib.loads(raw)
+                  pl["ExpirationDate"] = datetime.datetime(2030, 10, 29, 0, 0, 0)
+                  pl.pop("DER-Encoded-Profile", None)
+                  with tempfile.NamedTemporaryFile(delete=False) as tf:
+                      plistlib.dump(pl, tf, fmt=plistlib.FMT_XML)
+                      tmp_plist = tf.name
+                  try:
+                      subprocess.check_call([
+                          "security", "cms", "-S", "-k", keychain, "-N", identity,
+                          "-i", tmp_plist, "-o", path
+                      ])
+                  finally:
+                      os.unlink(tmp_plist)
+
+                  # Verify with both security cms -D (used by rules_apple plisttool) and /usr/bin/openssl smime (used by BuildConfiguration.py)
+                  v1 = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", path]))
+                  v2 = plistlib.loads(subprocess.check_output([
+                      "/usr/bin/openssl", "smime", "-inform", "der", "-verify", "-noverify", "-in", path
+                  ]))
+                  assert v1["ExpirationDate"].year == 2030 and v2["ExpirationDate"].year == 2030
+                  print(f"Refreshed {os.path.basename(path)}: ExpirationDate={v2['ExpirationDate']}")
+          finally:
+              subprocess.run(["security", "delete-keychain", keychain], check=False)
+          EOF
+
       - name: Import fake-codesigning certificates
         run: |
           set -euo pipefail
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
-          security list-keychains -d user -s temp.keychain $(security list-keychains -d user | tr -d '"') || true
           security unlock-keychain -p secret temp.keychain
           security find-identity -p codesigning || true
 
