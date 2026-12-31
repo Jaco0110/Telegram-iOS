@@ -1,0 +1,117 @@
+name: Build Swiftgram IPA (Plan A)
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_id:
+        description: 'Telegram api_id (leave empty to use repo default)'
+        required: false
+        default: ''
+      api_hash:
+        description: 'Telegram api_hash (leave empty to use repo default)'
+        required: false
+        default: ''
+      build_number:
+        description: 'Build Number'
+        required: false
+        default: '100001'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 360
+
+    steps:
+      - name: Select Xcode and free disk space
+        run: |
+          set -euo pipefail
+          echo "=== Disk before cleanup ==="
+          df -h
+          if [ -d "/Applications/Xcode_27.1.app" ]; then
+            TARGET_XCODE="/Applications/Xcode_27.1.app"
+          else
+            TARGET_XCODE=$(ls -d /Applications/Xcode*.app | head -n 1)
+          fi
+          REAL_XCODE=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$TARGET_XCODE")
+          echo "Selected Xcode: $TARGET_XCODE -> $REAL_XCODE"
+          sudo xcode-select -s "$REAL_XCODE/Contents/Developer"
+          xcodebuild -version
+          for app in /Applications/Xcode*.app; do
+            [ -e "$app" ] || [ -L "$app" ] || continue
+            real=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$app")
+            if [ "$real" != "$REAL_XCODE" ]; then
+              echo "Removing unused Xcode: $app ($real)"
+              sudo rm -rf "$app"
+            fi
+          done
+          rm -rf "${ANDROID_HOME:-$HOME/Library/Android/sdk}" "$HOME/Library/Android" "$HOME/.dotnet" /usr/local/share/dotnet || true
+          echo "=== Disk after cleanup ==="
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Prepare build config (Plan A with sg_config)
+        env:
+          INPUT_API_ID: ${{ inputs.api_id }}
+          INPUT_API_HASH: ${{ inputs.api_hash }}
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          with open("build-system/appstore-configuration.json", "r") as f:
+              cfg = json.load(f)
+          cfg["sg_config"] = ""
+          if os.environ.get("INPUT_API_ID"):
+              cfg["api_id"] = os.environ["INPUT_API_ID"]
+          if os.environ.get("INPUT_API_HASH"):
+              cfg["api_hash"] = os.environ["INPUT_API_HASH"]
+          with open("my-config.json", "w") as f:
+              json.dump(cfg, f, indent=4)
+          print("Wrote my-config.json with bundle_id:", cfg["bundle_id"], "team_id:", cfg["team_id"])
+          EOF
+          APP_VERSION=$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+
+      - name: Import fake-codesigning certificates
+        run: |
+          set -euo pipefail
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          security list-keychains -d user -s temp.keychain $(security list-keychains -d user | tr -d '"') || true
+          security unlock-keychain -p secret temp.keychain
+          security find-identity -p codesigning || true
+
+      - name: Build Swiftgram IPA
+        run: |
+          set -euo pipefail
+          python3 -u build-system/Make/Make.py \
+            --overrideXcodeVersion \
+            build \
+            --configurationPath="my-config.json" \
+            --codesigningInformationPath="build-system/fake-codesigning" \
+            --buildNumber="${{ inputs.build_number }}" \
+            --configuration=release_arm64 \
+            --outputBuildArtifactsPath="./artifacts"
+          ls -lh ./artifacts/
+
+      - name: Upload Swiftgram IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Swiftgram-IPA
+          path: ./artifacts/Swiftgram.ipa
+          if-no-files-found: error
+
+      - name: Create GitHub Release with Swiftgram.ipa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="swiftgram-${APP_VERSION}-${{ inputs.build_number }}-r${{ github.run_number }}"
+          gh release create "$TAG" ./artifacts/Swiftgram.ipa \
+            --title "Swiftgram ${APP_VERSION} (${{ inputs.build_number }})" \
+            --notes "Self-signed (fake-codesigning / Plan A) IPA built via GitHub Actions on xcode-27."
