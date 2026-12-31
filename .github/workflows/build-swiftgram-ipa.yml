@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'GitHub Actions macOS runner (macos-26 or xcode-27)'
+        description: 'GitHub Actions macOS runner (macos-latest, macos-26, macos-15, or xcode-27)'
         required: false
-        default: 'macos-26'
+        default: 'macos-latest'
       api_id:
         description: 'Telegram api_id (leave empty to use repo default)'
         required: false
@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 360
 
     steps:
@@ -38,6 +38,8 @@ jobs:
             TARGET_XCODE="/Applications/Xcode_27.1.app"
           elif [ -d "/Applications/Xcode_26.6.app" ]; then
             TARGET_XCODE="/Applications/Xcode_26.6.app"
+          elif [ -d "/Applications/Xcode_26.3.app" ]; then
+            TARGET_XCODE="/Applications/Xcode_26.3.app"
           elif [ -d "/Applications/Xcode.app" ]; then
             TARGET_XCODE="/Applications/Xcode.app"
           else
@@ -122,4 +124,4 @@ jobs:
           TAG="swiftgram-${APP_VERSION}-${{ inputs.build_number }}-r${{ github.run_number }}"
           gh release create "$TAG" ./artifacts/Swiftgram.ipa \
             --title "Swiftgram ${APP_VERSION} (${{ inputs.build_number }})" \
-            --notes "Self-signed (fake-codesigning / Plan A) IPA built via GitHub Actions on ${{ inputs.runner || 'macos-26' }}."
+            --notes "Self-signed (fake-codesigning / Plan A) IPA built via GitHub Actions on ${{ inputs.runner || 'macos-latest' }}."
